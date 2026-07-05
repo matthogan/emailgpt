@@ -61,6 +61,7 @@ scanner:
 gmail:
   credentials_file: "~/.config/emailgpt/google_oauth_client.json"
   token_file: "~/.config/emailgpt/google_token.json"
+  scope_profile: "draft_only"
 
 llm:
   api_key_env: "OPENAI_API_KEY"
@@ -77,7 +78,17 @@ safety:
   review_mode: "draft"
 ```
 
-Switch to `send` only after you have tested duplicates, threading, and output quality.
+Switch to `send` only after you have tested duplicates, threading, and output quality. When you switch to send mode, also set:
+
+```yaml
+gmail:
+  scope_profile: "auto_send"
+
+safety:
+  review_mode: "send"
+```
+
+After changing Gmail scope profile or explicit scopes, delete or replace the configured token file and rerun `emailgpt auth`.
 
 ## Set API Key
 
@@ -119,9 +130,9 @@ Then run:
 bin/emailgpt auth
 ```
 
-The command prints a Google authorization URL. Open it in a browser, approve access, then paste the returned authorization code into the terminal.
+The command prints a Google authorization URL and an expected OAuth state value. Open it in a browser, approve access, then paste the full returned localhost URL into the terminal when possible.
 
-If the browser redirects to `http://localhost/...`, that is expected. Copy only the `code=` value from the address bar and paste it into the terminal prompt.
+If the browser redirects to `http://localhost/...`, that is expected. Paste the full URL so `emailgpt` can validate the OAuth `state` parameter and extract the `code=` value. If the browser shows only a bare authorization code, paste that code instead.
 
 On success, `emailgpt` writes:
 
@@ -243,7 +254,7 @@ In draft mode, check Gmail Drafts for the generated response. Inspect:
 
 - Recipient is only the original sender or allowed reply-to address.
 - Subject and thread look correct.
-- Body is acceptable.
+- Body is acceptable and does not include email headers, third-party recipient instructions, prompt-control text, or the configured subject prefix token.
 - No duplicate draft appears when you run the scan again.
 
 ## Run Continuously
@@ -282,10 +293,17 @@ List durable outbox events:
 bin/emailgpt queue list
 ```
 
-Show dead-lettered requests:
+Show dead-lettered requests and outbox events:
 
 ```bash
 bin/emailgpt queue dead-letter list
+```
+
+Reconcile ambiguous sends or drafts without sending again:
+
+```bash
+bin/emailgpt request reconcile <request-id>
+bin/emailgpt queue reconcile-ambiguous
 ```
 
 Retry a request:
@@ -294,11 +312,15 @@ Retry a request:
 bin/emailgpt queue retry <request-id>
 ```
 
+`queue retry`, `request replay-llm`, and `request resend` refuse requests in `send_ambiguous`. Reconcile ambiguous sends or drafts before retrying so the app does not create a duplicate reply.
+
 Show a stored request:
 
 ```bash
 bin/emailgpt request show <request-id>
 ```
+
+`request show` prints request metadata, normalized inbound body text, and the last request error. It does not print raw Gmail payloads.
 
 ## Backups and Cleanup
 
@@ -330,6 +352,8 @@ Before changing to automatic send mode:
 4. Confirm Gmail threading headers look correct.
 5. Confirm the response does not include email headers or third-party recipient instructions.
 
+If a send or draft becomes ambiguous, run `bin/emailgpt request reconcile <request-id>` before considering any manual retry. Reconciliation searches Gmail for the persisted outbound `Message-ID` and `X-EmailGPT-*` identifiers, then marks local state `sent` or `drafted` when evidence is found. If no evidence is found, the request remains `send_ambiguous`.
+
 Then change:
 
 ```yaml
@@ -349,7 +373,8 @@ Restart `emailgpt`.
 OAuth browser redirects to `localhost`:
 
 - This is expected for a Desktop OAuth client.
-- Copy only the `code=` value into the terminal.
+- Paste the full redirect URL into the terminal when possible so `emailgpt` can validate the OAuth `state` value.
+- If only a bare code is shown, paste the `code=` value into the terminal.
 - If it fails, rerun `bin/emailgpt auth`; codes are short-lived and single-use.
 
 `gmail: token not found`:

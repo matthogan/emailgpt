@@ -21,6 +21,8 @@ type MailerProvider interface {
 	ApplyLabel(ctx context.Context, id, label string) error
 }
 
+var ErrSendAmbiguousRequiresReview = errors.New("send is ambiguous and requires reconciliation or manual review")
+
 type MailerWorker struct {
 	cfg          app.Config
 	log          *slog.Logger
@@ -50,6 +52,12 @@ func (w *MailerWorker) handle(ctx context.Context, ev store.OutboxEvent) {
 	if err := w.process(ctx, ev); err != nil {
 		if errors.Is(err, context.Canceled) {
 			w.requeueCanceled(ev)
+			return
+		}
+		if errors.Is(err, ErrSendAmbiguousRequiresReview) {
+			w.log.Warn("mailer found ambiguous send requiring review", "request_id", ev.AggregateID, "event_id", ev.ID, "error", err)
+			_ = w.store.SetRequestStatus(ctx, ev.AggregateID, "send_ambiguous", err.Error())
+			_ = w.store.CompleteOutbox(ctx, ev.ID)
 			return
 		}
 		w.log.Warn("mailer worker failed", "request_id", ev.AggregateID, "event_id", ev.ID, "error", err)
@@ -84,16 +92,16 @@ func (w *MailerWorker) process(ctx context.Context, ev store.OutboxEvent) error 
 	}
 	body := safety.StripMatchToken(resp.ResponseText, w.cfg.Scanner.SubjectPrefix)
 	subject := safety.ResponseSubject(req.Subject, w.cfg.Scanner.SubjectPrefix)
-	outbound := email.OutboundMessage{
-		ToAddr: to, Subject: subject, BodyText: body, ThreadID: req.ProviderThreadID.String,
-		InReplyTo: req.RFC822MessageID.String, MessageID: req.RFC822MessageID.String,
-	}
 	sendID := ulid.Make().String()
+	outboundMessageID := outboundMessageID(sendID)
+	requestHeader := req.ID
+	sendHeader := sendID
 	mode := w.cfg.Safety.ReviewMode
 	err = w.store.CreateSend(ctx, store.NewEmailSend{
 		ID: sendID, RequestID: req.ID, ResponseID: resp.ID, Provider: "gmail", Mode: mode,
 		ProviderThreadID: req.ProviderThreadID.String, ToAddr: to, Subject: subject, BodyText: body,
-		IdempotencyKey: ulid.Make().String(),
+		IdempotencyKey: ulid.Make().String(), OutboundMessageID: outboundMessageID,
+		EmailGPTRequestHeader: requestHeader, EmailGPTSendHeader: sendHeader,
 	})
 	if err != nil {
 		if !store.IsUniqueViolation(err) {
@@ -106,10 +114,18 @@ func (w *MailerWorker) process(ctx context.Context, ev store.OutboxEvent) error 
 		if existing.Status == "sent" || existing.Status == "drafted" {
 			return w.store.CompleteOutbox(ctx, ev.ID)
 		}
-		if existing.Status == "sending" {
-			return errors.New("existing send is ambiguous and requires manual review")
+		if existing.Status == "sending" || existing.Status == "ambiguous" {
+			return ErrSendAmbiguousRequiresReview
 		}
 		sendID = existing.ID
+		outboundMessageID = existing.OutboundMessageID.String
+		requestHeader = existing.EmailGPTRequestHeader.String
+		sendHeader = existing.EmailGPTSendHeader.String
+	}
+	outbound := email.OutboundMessage{
+		ToAddr: to, Subject: subject, BodyText: body, ThreadID: req.ProviderThreadID.String,
+		InReplyTo: req.RFC822MessageID.String, MessageID: req.RFC822MessageID.String,
+		OutboundMessageID: outboundMessageID, RequestID: requestHeader, SendID: sendHeader,
 	}
 	if err := w.store.SetSendSending(ctx, sendID); err != nil {
 		return err
@@ -126,12 +142,13 @@ func (w *MailerWorker) process(ctx context.Context, ev store.OutboxEvent) error 
 	}
 	if mode == "draft" {
 		if err := w.store.MarkSendComplete(ctx, sendID, "drafted", result.ProviderMessageID, result.ProviderDraftID); err != nil {
-			return err
+			_ = w.store.MarkSendFailed(ctx, sendID, req.ID, "ambiguous", err.Error())
+			return ErrSendAmbiguousRequiresReview
 		}
 	} else {
 		if err := w.store.MarkSendComplete(ctx, sendID, "sent", result.ProviderMessageID, ""); err != nil {
 			_ = w.store.MarkSendFailed(ctx, sendID, req.ID, "ambiguous", err.Error())
-			return err
+			return ErrSendAmbiguousRequiresReview
 		}
 	}
 	if w.cfg.Scanner.ProcessedLabel != "" {
@@ -140,6 +157,10 @@ func (w *MailerWorker) process(ctx context.Context, ev store.OutboxEvent) error 
 		}
 	}
 	return w.store.CompleteOutbox(ctx, ev.ID)
+}
+
+func outboundMessageID(sendID string) string {
+	return "<emailgpt-" + sendID + "@local.emailgpt>"
 }
 
 func (w *MailerWorker) replyAddress(req store.EmailRequest) (string, error) {

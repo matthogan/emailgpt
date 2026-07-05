@@ -171,9 +171,8 @@ providers:
   gmail:
     credentials_file: "~/.config/emailgpt/google_oauth_client.json"
     token_file: "~/.config/emailgpt/google_token.json"
-    scopes:
-      - "https://www.googleapis.com/auth/gmail.modify"
-      - "https://www.googleapis.com/auth/gmail.send"
+    scope_profile: "draft_only" # draft_only | auto_send
+    scopes: [] # optional explicit override
 
   outlook:
     tenant_id: "common" # common | organizations | consumers | tenant GUID

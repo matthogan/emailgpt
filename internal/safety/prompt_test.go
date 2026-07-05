@@ -22,3 +22,17 @@ func TestRenderPromptHashesAndDelimitsUntrustedBody(t *testing.T) {
 		t.Fatal("expected system prompt to state untrusted content")
 	}
 }
+
+func TestRenderPromptTruncatesBodyToMaxInputChars(t *testing.T) {
+	cfg := app.DefaultConfig()
+	cfg.LLM.MaxInputChars = 5
+	req := store.EmailRequest{ID: "req1", FromAddr: "from@example.com", Subject: "[emailgpt] test", NormalizedBody: "1234567890"}
+
+	prompt := RenderPrompt(cfg, req)
+	if !strings.Contains(prompt.User, "Original email body:\n---\n12345\n---") {
+		t.Fatalf("expected truncated body in prompt, got:\n%s", prompt.User)
+	}
+	if strings.Contains(prompt.User, "123456") {
+		t.Fatalf("prompt body was not truncated:\n%s", prompt.User)
+	}
+}

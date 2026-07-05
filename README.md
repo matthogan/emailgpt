@@ -42,7 +42,7 @@ The current implementation is a single Go binary with internal goroutines and ch
 - Calls an OpenAI Responses API or Chat Completions-compatible endpoint.
 - Creates review drafts by default, with automatic send available after testing.
 - Prevents duplicate processing of the same provider message ID.
-- Reduces auto-reply loops and strips the configured subject token from response subjects.
+- Reduces auto-reply loops and strips the configured subject token from response subjects and bodies.
 - Supports sender allowlists/blocklists and configurable request rate limits.
 - Exposes CLI commands for setup, OAuth, scanning, running, queue inspection, sender registration, rate state, diagnostics, and version output.
 
@@ -66,25 +66,25 @@ The current implementation is a single Go binary with internal goroutines and ch
 make build
 
 # Create or validate local config
-emailgpt config validate
+bin/emailgpt config validate
 
 # Run Gmail OAuth installed-app flow
-emailgpt auth
+bin/emailgpt auth
 
 # Ensure Gmail labels exist
-emailgpt gmail labels ensure
+bin/emailgpt gmail labels ensure
 
 # Restrict use to known sender addresses
-emailgpt sender register person@example.com
+bin/emailgpt sender register person@example.com
 
 # Test DB, Gmail, config, and API-key presence
-emailgpt doctor --llm
+bin/emailgpt doctor --llm
 
 # First safe run: create Gmail drafts, do not send automatically
-emailgpt scan --once
+bin/emailgpt scan --once
 
 # Long-running process
-emailgpt run
+bin/emailgpt run
 ```
 
 See [Gmail OAuth files](docs/gmail-oauth.md) for the Gmail credential and token files used by the default config.
@@ -108,11 +108,13 @@ See [Gmail OAuth files](docs/gmail-oauth.md) for the Gmail credential and token 
 
 ## Current Implementation Highlights
 
-- CLI commands for config, Gmail OAuth/labels, sender allowlist, rate state, DB, queue, request inspection, scan, run, doctor, and version.
+- CLI commands for config, Gmail OAuth/labels, sender allowlist, rate state, DB, queue, request inspection/reconciliation, scan, run, doctor, and version.
 - SQLite migrations and durable outbox leasing.
 - Gmail scanning with persisted history checkpoints, MIME normalization, labels, draft creation, and sending.
 - OpenAI Responses and Chat Completions-compatible LLM adapters.
 - Sender allowlist/blocklist, auto-submitted/list/self-sent rejection, rate limits, duplicate suppression, and subject-token stripping in replies.
+- Ambiguous send/draft reconciliation using persisted outbound `Message-ID` and `X-EmailGPT-*` headers.
+- Dead-letter visibility for both failed requests and failed outbox events.
 - Draft review mode by default.
 - Health/readiness/metrics endpoints bound to localhost by default.
 - Graceful shutdown logging on `Ctrl-C`.
@@ -128,7 +130,7 @@ See [Gmail OAuth files](docs/gmail-oauth.md) for the Gmail credential and token 
 7. Send the generated response back to the original sender, or save it as a draft if review mode is enabled.
 8. Avoid duplicate processing of the same email.
 9. Avoid auto-reply loops.
-10. Provide a CLI for setup, OAuth, one-shot scans, service runs, queue inspection, retry/replay, status, and diagnostics.
+10. Provide a CLI for setup, OAuth, one-shot scans, service runs, queue inspection, retry/replay, reconciliation, status, and diagnostics.
 11. Use GoReleaser and Make for repeatable local builds and binary releases.
 12. Keep the design provider-oriented so future IMAP/SMTP, Microsoft Graph, or local LLM providers can be added without rewriting the core workflow.
 
@@ -172,7 +174,7 @@ This v0.2 spec incorporates the strongest points from the external review:
 8. Add observability through optional Prometheus metrics and a local health endpoint.
 9. Add `emailgpt doctor` for Gmail, DB, config, and LLM connectivity checks.
 10. Add retention, backup, cleanup, WAL checkpoint, and `VACUUM` guidance.
-11. Add tests for ambiguous send failures and Gmail threading.
+11. Cover ambiguous send failures, reconciliation, lifecycle behavior, and Gmail threading headers with tests.
 
 One review suggestion was adapted rather than copied: SQLite does **not** support PostgreSQL-style `SELECT ... FOR UPDATE SKIP LOCKED`. The spec therefore uses a SQLite-friendly lease-claim pattern using `UPDATE ... RETURNING` where available, or an update-then-select fallback.
 
@@ -181,7 +183,7 @@ One review suggestion was adapted rather than copied: SQLite does **not** suppor
 See [docs/security.md](docs/security.md#potential-pitfalls-and-issues) for the full list. The most important early pitfalls are:
 
 1. Channels are not durable; use DB outbox records as the authoritative queue.
-2. Gmail sends can become ambiguous if the process crashes after provider acceptance but before local DB update.
+2. Gmail sends can become ambiguous if the process crashes after provider acceptance but before local DB update; reconcile them before retrying.
 3. Prompt injection can try to change recipients, reveal secrets, or override local safety policy.
 4. Gmail search is not strict subject-prefix matching; verify the subject after fetching the message.
 5. MIME parsing is messy; use a mature library rather than hand-rolling it.

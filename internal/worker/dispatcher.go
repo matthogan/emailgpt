@@ -2,6 +2,8 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -57,9 +59,31 @@ func (d *Dispatcher) dispatchOnce(ctx context.Context) error {
 		case "email.response.ready":
 			d.bus.ResponseReady <- ev
 		default:
-			_ = d.store.CompleteOutbox(ctx, ev.ID)
-			d.log.Warn("unknown event type marked done", "event_type", ev.EventType, "event_id", ev.ID)
+			d.deadLetterUnknownEvent(ctx, ev)
 		}
 	}
 	return nil
+}
+
+func (d *Dispatcher) deadLetterUnknownEvent(ctx context.Context, ev store.OutboxEvent) {
+	const reason = "unknown outbox event type"
+	if err := d.store.DeadLetterOutbox(ctx, ev.ID, reason); err != nil {
+		d.log.Error("unknown outbox event dead-letter failed", "event_type", ev.EventType, "event_id", ev.ID, "error", err)
+		return
+	}
+	detail, err := json.Marshal(map[string]any{
+		"event_id":       ev.ID,
+		"event_type":     ev.EventType,
+		"aggregate_type": ev.AggregateType,
+		"aggregate_id":   ev.AggregateID,
+		"reason":         reason,
+	})
+	if err != nil {
+		d.log.Warn("unknown outbox event audit detail failed", "event_type", ev.EventType, "event_id", ev.ID, "error", err)
+		detail = []byte(`{"reason":"unknown outbox event type"}`)
+	}
+	if err := d.store.Audit(ctx, "outbox_event", fmt.Sprintf("%d", ev.ID), "dead_letter_unknown_event", "system", string(detail)); err != nil {
+		d.log.Warn("unknown outbox event audit failed", "event_type", ev.EventType, "event_id", ev.ID, "error", err)
+	}
+	d.log.Warn("unknown outbox event dead-lettered", "event_type", ev.EventType, "event_id", ev.ID, "aggregate_type", ev.AggregateType, "aggregate_id", ev.AggregateID, "reason", reason)
 }

@@ -70,6 +70,7 @@ Single Responsibility:
 - `internal/safety` owns sender policy, prompt construction, address handling, and output checks.
 - `internal/providers/gmail` owns Gmail API, OAuth, labels, MIME, drafts, and sends.
 - `internal/providers/llm` owns LLM API adapters.
+- `internal/reconcile` owns ambiguous send/draft reconciliation workflow using provider evidence and store state transitions.
 - `internal/worker` owns outbox dispatch and background job execution.
 
 Open/Closed:
@@ -124,8 +125,8 @@ These are acceptable in the current MVP, but should be watched:
 
 - `internal/runtime/supervisor.go` has some duplicated setup between `Run` and `ScanOnce`. If more entry points are added, extract a shared dependency builder.
 - CLI commands are intentionally direct. If command behavior grows, move application workflows into small service types instead of expanding command functions.
-- `internal/store` currently contains both SQL persistence and some state-transition helpers. If transition complexity grows, introduce a focused workflow layer while keeping SQL in store.
-- The rate-limit package is currently only a placeholder file; enforcement lives in the scanner and store because accepted request counts are persisted in SQLite.
+- `internal/store` currently contains both SQL persistence and several state-transition helpers. If transition complexity grows, introduce focused workflow services while keeping SQL in store.
+- Rate-limit enforcement currently lives in the scanner and store because accepted request counts are persisted in SQLite. If rate logic grows beyond count checks, move it behind a focused service rather than expanding scanner flow.
 
 ## Change Checklist
 

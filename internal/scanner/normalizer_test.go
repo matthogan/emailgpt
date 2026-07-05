@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/matthogan/emailgpt/internal/app"
@@ -28,5 +29,16 @@ func TestNormalizerStripsQuotedReply(t *testing.T) {
 	}
 	if msg.TextBody != "New request" {
 		t.Fatalf("unexpected body %q", msg.TextBody)
+	}
+}
+
+func TestNormalizerRejectsBodyOverConfiguredLimit(t *testing.T) {
+	cfg := app.DefaultConfig()
+	cfg.Safety.MaxEmailSizeBytes = 10
+	n := NewNormalizer(cfg)
+
+	_, err := n.Normalize(email.Message{TextBody: strings.Repeat("x", 11)})
+	if err == nil {
+		t.Fatal("expected oversized body to be rejected")
 	}
 }

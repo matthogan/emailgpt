@@ -21,7 +21,7 @@ type Client struct {
 }
 
 func NewClient(ctx context.Context, cfg app.Config) (*Client, error) {
-	httpClient, err := HTTPClient(ctx, cfg.Gmail.CredentialsFile, cfg.Gmail.TokenFile, cfg.Gmail.Scopes)
+	httpClient, err := HTTPClient(ctx, cfg.Gmail.CredentialsFile, cfg.Gmail.TokenFile, cfg.EffectiveGmailScopes())
 	if err != nil {
 		return nil, err
 	}

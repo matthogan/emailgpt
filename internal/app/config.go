@@ -53,8 +53,19 @@ type ScannerConfig struct {
 type GmailConfig struct {
 	CredentialsFile string   `yaml:"credentials_file"`
 	TokenFile       string   `yaml:"token_file"`
+	ScopeProfile    string   `yaml:"scope_profile"`
 	Scopes          []string `yaml:"scopes"`
 }
+
+const (
+	GmailScopeProfileDraftOnly = "draft_only"
+	GmailScopeProfileAutoSend  = "auto_send"
+
+	GmailScopeModify  = "https://www.googleapis.com/auth/gmail.modify"
+	GmailScopeCompose = "https://www.googleapis.com/auth/gmail.compose"
+	GmailScopeSend    = "https://www.googleapis.com/auth/gmail.send"
+	GmailScopeMail    = "https://mail.google.com/"
+)
 
 type LLMConfig struct {
 	Provider            string  `yaml:"provider"`
@@ -87,19 +98,24 @@ type WorkersConfig struct {
 }
 
 type SafetyConfig struct {
-	AllowedSenders           []string `yaml:"allowed_senders"`
-	BlockedSenders           []string `yaml:"blocked_senders"`
-	MaxEmailSizeBytes        int      `yaml:"max_email_size_bytes"`
-	StripQuotedReplies       bool     `yaml:"strip_quoted_replies"`
-	IgnoreAutoSubmitted      bool     `yaml:"ignore_auto_submitted"`
-	IgnoreBulkPrecedence     bool     `yaml:"ignore_bulk_precedence"`
-	IgnoreListMail           bool     `yaml:"ignore_list_mail"`
-	IgnoreSelfSent           bool     `yaml:"ignore_self_sent"`
-	SendOnlyToOriginalSender bool     `yaml:"send_only_to_original_sender"`
-	ReplyAddressPolicy       string   `yaml:"reply_address_policy"`
-	RequirePrefixExactCase   bool     `yaml:"require_prefix_exact_case"`
-	ReviewMode               string   `yaml:"review_mode"`
-	AppendFooter             bool     `yaml:"append_footer"`
+	AllowedSenders             []string `yaml:"allowed_senders"`
+	BlockedSenders             []string `yaml:"blocked_senders"`
+	MaxEmailSizeBytes          int      `yaml:"max_email_size_bytes"`
+	MaxResponseChars           int      `yaml:"max_response_chars"`
+	StripQuotedReplies         bool     `yaml:"strip_quoted_replies"`
+	IgnoreAutoSubmitted        bool     `yaml:"ignore_auto_submitted"`
+	IgnoreBulkPrecedence       bool     `yaml:"ignore_bulk_precedence"`
+	IgnoreListMail             bool     `yaml:"ignore_list_mail"`
+	IgnoreSelfSent             bool     `yaml:"ignore_self_sent"`
+	SendOnlyToOriginalSender   bool     `yaml:"send_only_to_original_sender"`
+	ReplyAddressPolicy         string   `yaml:"reply_address_policy"`
+	RequirePrefixExactCase     bool     `yaml:"require_prefix_exact_case"`
+	ReviewMode                 string   `yaml:"review_mode"`
+	AppendFooter               bool     `yaml:"append_footer"`
+	RejectHeaderLikeOutput     bool     `yaml:"reject_header_like_output"`
+	RejectRoutingInstructions  bool     `yaml:"reject_routing_instructions"`
+	RejectPromptControlText    bool     `yaml:"reject_prompt_control_text"`
+	RejectSubjectTokenInOutput bool     `yaml:"reject_subject_token_in_output"`
 }
 
 type RateLimitsConfig struct {
@@ -151,7 +167,7 @@ func DefaultConfig() Config {
 		Gmail: GmailConfig{ // #nosec G101 -- default paths and OAuth scope names are not embedded credentials.
 			CredentialsFile: "~/.config/emailgpt/google_oauth_client.json",
 			TokenFile:       "~/.config/emailgpt/google_token.json",
-			Scopes:          []string{"https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.send"},
+			ScopeProfile:    GmailScopeProfileDraftOnly,
 		},
 		LLM: LLMConfig{ // #nosec G101 -- APIKeyEnv stores an environment variable name, not an API key.
 			Provider: "openai", APISurface: "responses", BaseURL: "https://api.openai.com/v1",
@@ -167,8 +183,9 @@ func DefaultConfig() Config {
 			LeaseDuration: "2m", MaxAttempts: 5, InitialRetryDelay: "30s", MaxRetryDelay: "30m",
 		},
 		Safety: SafetyConfig{
-			MaxEmailSizeBytes: 1048576, StripQuotedReplies: true, IgnoreAutoSubmitted: true,
-			IgnoreBulkPrecedence: true, IgnoreListMail: true, IgnoreSelfSent: true,
+			MaxEmailSizeBytes: 1048576, MaxResponseChars: 8000, StripQuotedReplies: true, IgnoreAutoSubmitted: true,
+			IgnoreBulkPrecedence: true, IgnoreListMail: true, IgnoreSelfSent: true, RejectHeaderLikeOutput: true,
+			RejectRoutingInstructions: true, RejectPromptControlText: true, RejectSubjectTokenInOutput: true,
 			SendOnlyToOriginalSender: true, ReplyAddressPolicy: "reply_to_then_from", ReviewMode: "draft", AppendFooter: true,
 		},
 		RateLimits:    RateLimitsConfig{TotalRequestsPerHour: 60, PerSenderRequestsPerMonth: 100, PerSenderRequestsPerHour: 10, MaxDailyInputTokens: 200000, MaxDailyOutputTokens: 100000},
@@ -198,6 +215,46 @@ func (c *Config) ExpandPaths() {
 	c.App.DatabasePath = ExpandPath(c.App.DatabasePath)
 	c.Gmail.CredentialsFile = ExpandPath(c.Gmail.CredentialsFile)
 	c.Gmail.TokenFile = ExpandPath(c.Gmail.TokenFile)
+}
+
+func (c Config) EffectiveGmailScopes() []string {
+	if len(c.Gmail.Scopes) > 0 {
+		return cleanScopes(c.Gmail.Scopes)
+	}
+	switch c.Gmail.ScopeProfile {
+	case "", GmailScopeProfileDraftOnly:
+		return []string{GmailScopeModify, GmailScopeCompose}
+	case GmailScopeProfileAutoSend:
+		return []string{GmailScopeModify, GmailScopeSend}
+	default:
+		return nil
+	}
+}
+
+func cleanScopes(scopes []string) []string {
+	out := make([]string, 0, len(scopes))
+	seen := make(map[string]struct{}, len(scopes))
+	for _, scope := range scopes {
+		scope = strings.TrimSpace(scope)
+		if scope == "" {
+			continue
+		}
+		if _, ok := seen[scope]; ok {
+			continue
+		}
+		seen[scope] = struct{}{}
+		out = append(out, scope)
+	}
+	return out
+}
+
+func hasScope(scopes []string, scope string) bool {
+	for _, candidate := range scopes {
+		if candidate == scope {
+			return true
+		}
+	}
+	return false
 }
 
 func ExpandPath(path string) string {
@@ -261,11 +318,21 @@ func (c Config) Validate(requireProviderFiles bool) error {
 	if c.Safety.ReviewMode != "send" && c.Safety.ReviewMode != "draft" {
 		errs = append(errs, errors.New("safety.review_mode must be send or draft"))
 	}
+	effectiveScopes := c.EffectiveGmailScopes()
+	if len(effectiveScopes) == 0 {
+		errs = append(errs, errors.New("gmail.scope_profile must be draft_only or auto_send unless gmail.scopes is set"))
+	}
+	if c.Safety.ReviewMode == "send" && !hasScope(effectiveScopes, GmailScopeSend) && !hasScope(effectiveScopes, GmailScopeMail) {
+		errs = append(errs, errors.New("safety.review_mode send requires gmail.scope_profile auto_send or explicit gmail.scopes including gmail.send"))
+	}
 	if c.Safety.ReplyAddressPolicy != "from_only" && c.Safety.ReplyAddressPolicy != "reply_to_then_from" {
 		errs = append(errs, errors.New("safety.reply_address_policy must be from_only or reply_to_then_from"))
 	}
 	if c.Safety.MaxEmailSizeBytes <= 0 {
 		errs = append(errs, errors.New("safety.max_email_size_bytes must be positive"))
+	}
+	if c.Safety.MaxResponseChars <= 0 {
+		errs = append(errs, errors.New("safety.max_response_chars must be positive"))
 	}
 	if c.RateLimits.TotalRequestsPerHour < 0 || c.RateLimits.PerSenderRequestsPerMonth < 0 || c.RateLimits.PerSenderRequestsPerHour < 0 {
 		errs = append(errs, errors.New("rate limit values must be non-negative"))

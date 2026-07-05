@@ -67,7 +67,9 @@ go env -w GOPRIVATE=github.com/<owner>/*
 
 ## CI and Security
 
-The `Go CI` workflow runs formatting, `go vet`, race/coverage tests, `golangci-lint`, report-only `gosec`, report-only `govulncheck`, and a full package build.
+The `Go CI` workflow pins Go `1.26.4` and runs `make ci`, which includes formatting, `go vet`, race/coverage tests, `golangci-lint`, blocking `gosec`, blocking `govulncheck`, and a full package build.
+
+The release workflow runs the same blocking `make ci` target before GoReleaser publishes release assets.
 
 Dependabot tracks Go module and GitHub Actions updates. CodeQL runs separately and reports findings as GitHub code scanning alerts.
 

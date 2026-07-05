@@ -24,9 +24,8 @@ scanner:
 gmail:
   credentials_file: "~/.config/emailgpt/google_oauth_client.json"
   token_file: "~/.config/emailgpt/google_token.json"
-  scopes:
-    - "https://www.googleapis.com/auth/gmail.modify"
-    - "https://www.googleapis.com/auth/gmail.send"
+  scope_profile: "draft_only"
+  scopes: []
 
 llm:
   provider: "openai"
@@ -66,6 +65,7 @@ safety:
   allowed_senders: []
   blocked_senders: []
   max_email_size_bytes: 1048576
+  max_response_chars: 8000
   strip_quoted_replies: true
   ignore_auto_submitted: true
   ignore_bulk_precedence: true
@@ -76,6 +76,10 @@ safety:
   require_prefix_exact_case: false
   review_mode: "draft"
   append_footer: true
+  reject_header_like_output: true
+  reject_routing_instructions: true
+  reject_prompt_control_text: true
+  reject_subject_token_in_output: true
 
 rate_limits:
   total_requests_per_hour: 60

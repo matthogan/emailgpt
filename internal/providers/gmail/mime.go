@@ -74,8 +74,17 @@ func BuildReply(msg email.OutboundMessage) ([]byte, error) {
 		fmt.Fprintf(&b, "From: %s\r\n", msg.FromAddr)
 	}
 	fmt.Fprintf(&b, "Subject: %s\r\n", subject)
+	if msg.OutboundMessageID != "" {
+		fmt.Fprintf(&b, "Message-ID: %s\r\n", msg.OutboundMessageID)
+	}
 	fmt.Fprintf(&b, "Auto-Submitted: auto-replied\r\n")
 	fmt.Fprintf(&b, "X-Auto-Response-Suppress: All\r\n")
+	if msg.RequestID != "" {
+		fmt.Fprintf(&b, "X-EmailGPT-Request-ID: %s\r\n", msg.RequestID)
+	}
+	if msg.SendID != "" {
+		fmt.Fprintf(&b, "X-EmailGPT-Send-ID: %s\r\n", msg.SendID)
+	}
 	if msg.MessageID != "" {
 		fmt.Fprintf(&b, "X-EmailGPT-Request-Message-ID: %s\r\n", msg.MessageID)
 	}

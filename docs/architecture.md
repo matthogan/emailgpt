@@ -117,15 +117,16 @@ emailgpt auth
 emailgpt config validate|print|init
 emailgpt db migrate|status|cleanup|backup
 emailgpt gmail labels ensure
+emailgpt gmail auth
 emailgpt sender register|unregister|list
 emailgpt rate
-emailgpt queue list|retry|dead-letter list
-emailgpt request show|replay-llm|resend
+emailgpt queue list|retry|reconcile-ambiguous|dead-letter list
+emailgpt request show|replay-llm|resend|reconcile
 emailgpt doctor
 emailgpt version
 ```
 
-`emailgpt run` starts the long-lived scanner and worker service. `emailgpt scan --once` starts the workers, performs one scan, waits for queued work to drain up to `--drain-timeout`, then shuts down.
+`emailgpt run` starts the long-lived scanner and worker service. `emailgpt scan --once` starts the workers, performs one scan, waits for queued work to drain up to `--drain-timeout`, then shuts down. `emailgpt auth` is a top-level alias for `emailgpt gmail auth`.
 
 ## Configuration Model
 
@@ -137,7 +138,7 @@ Top-level config sections:
 |---|---|
 | `app` | instance ID, logging, data directory, DB path, shutdown timeout. |
 | `scanner` | provider name, mailbox, Gmail user ID, subject prefix, polling, search options, label names. |
-| `gmail` | OAuth client credentials file, token file, Gmail scopes. |
+| `gmail` | OAuth client credentials file, token file, scope profile, and optional explicit Gmail scopes. |
 | `llm` | provider, API surface, base URL, model, timeout, token limits, privacy flags. |
 | `prompt` | system prompt and response footer. |
 | `workers` | worker counts, outbox poll interval, lease duration, retry/backoff settings. |
@@ -342,6 +343,7 @@ The current safety layer enforces:
 - Max LLM input truncation.
 - Output rejection if the model returns email-header-like content.
 - Output rejection for obvious third-party forwarding/sending instructions.
+- Output rejection for prompt-control text, excessive length, and subject-token leakage.
 - Configured subject token stripping from response body and subject.
 - Optional footer insertion.
 - Default draft review mode.
@@ -402,14 +404,17 @@ Outbound MIME construction sets:
 - `Subject`
 - `Auto-Submitted: auto-replied`
 - `X-Auto-Response-Suppress: All`
+- `Message-ID` with a locally generated outbound ID
+- `X-EmailGPT-Request-ID`
+- `X-EmailGPT-Send-ID`
 - `X-EmailGPT-Request-Message-ID`
 - `In-Reply-To`
 - `References`
 - `Content-Type: text/plain; charset=UTF-8`
 
-The local `email_sends.idempotency_key` prevents the application from intentionally issuing duplicate sends. Gmail does not provide a universal idempotency key for `messages.send`, so ambiguous send failures still require local reconciliation.
+The local `email_sends.idempotency_key` prevents the application from intentionally issuing duplicate sends. Gmail does not provide a universal idempotency key for `messages.send`, so outbound `Message-ID` and `X-EmailGPT-*` identifiers are persisted before provider calls and used by `emailgpt request reconcile` / `emailgpt queue reconcile-ambiguous`.
 
-On startup, the supervisor marks stale requests left in `sending` for more than two minutes as `send_ambiguous`.
+On startup, the supervisor marks stale requests and send rows left in `sending` for more than two minutes as ambiguous.
 
 ## State Machine
 
@@ -429,7 +434,8 @@ stateDiagram-v2
     sending --> send_ambiguous: provider may have accepted send
     send_failed --> send_pending: retry
     send_failed --> dead_letter: max attempts
-    send_ambiguous --> send_pending: manual retry after review
+    send_ambiguous --> sent: reconciliation finds sent message
+    send_ambiguous --> drafted: reconciliation finds draft
     sent --> [*]
     drafted --> [*]
     ignored --> [*]
@@ -454,7 +460,7 @@ dead_letter
 ignored
 ```
 
-`stored` and `llm_done` remain valid schema states, although the current scanner normally inserts accepted requests directly as `llm_pending` and response insertion moves requests to `send_pending`.
+`stored` and `llm_done` remain valid schema states, although the current scanner normally inserts accepted requests directly as `llm_pending` and response insertion moves requests to `send_pending`. Normal retry commands reject `send_ambiguous` requests; reconcile them first with `emailgpt request reconcile <request-id>` or `emailgpt queue reconcile-ambiguous`.
 
 ## SQLite Data Model
 
@@ -482,7 +488,7 @@ Tables:
 | `schema_migrations` | Applied embedded SQL migration versions. |
 | `email_requests` | Inbound request metadata, normalized body, provider identifiers, processing state. |
 | `llm_responses` | Generated response text, prompt metadata/hash, token usage, optional raw payloads. |
-| `email_sends` | Draft/send attempts, provider IDs, local idempotency key, send state. |
+| `email_sends` | Draft/send attempts, provider IDs, local idempotency key, outbound reconciliation identifiers, send state. |
 | `outbox_events` | Durable work queue with lease, attempt, availability, and dead-letter state. |
 | `scanner_state` | Per-provider/mailbox scan checkpoint and last error. |
 | `audit_log` | System audit events. |
@@ -520,7 +526,7 @@ RETURNING id, event_type, aggregate_type, aggregate_id, payload_json,
           last_error, created_at, updated_at;
 ```
 
-Before each claim, expired leases are moved back to `pending`. Failed events are delayed with exponential backoff. Once attempts reach `workers.max_attempts`, the outbox event becomes `dead_letter`.
+Before each claim, expired leases are moved back to `pending`. Failed events are delayed with exponential backoff. Once attempts reach `workers.max_attempts`, the outbox event becomes `dead_letter`. Unknown outbox event types are dead-lettered immediately and recorded in the audit log.
 
 ## Observability
 
@@ -581,6 +587,7 @@ emailgpt/
         labels.go
         mime.go
         oauth.go
+        reconcile.go
         scanner.go
         sender.go
       llm/
@@ -603,6 +610,7 @@ emailgpt/
       db.go
       migrations.go
       migrations/0001_init.sql
+      migrations/0002_send_reconciliation.sql
       outbox.go
       requests.go
       responses.go
@@ -610,6 +618,8 @@ emailgpt/
       scanner_state.go
       sends.go
       types.go
+    reconcile/
+      service.go
     worker/
       dispatcher.go
       events.go
@@ -617,6 +627,8 @@ emailgpt/
       mailer_worker.go
       ratelimit.go
       retry.go
+    integration/
+      lifecycle_test.go
   configs/config.example.yaml
   docs/
   .github/
@@ -660,6 +672,7 @@ For a data-flow diagram, the most important arrows are:
 6. LLM worker to SQLite for response and send-event insertion.
 7. Mailer worker to Gmail API for draft/send.
 8. Mailer worker to SQLite for send state.
+9. Reconciliation service to Gmail API for persisted outbound identifiers when sends or drafts are ambiguous.
 
 ## Known Current Limitations
 

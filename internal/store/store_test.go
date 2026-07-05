@@ -110,3 +110,14 @@ func TestOutboxLeaseClaimAndRetry(t *testing.T) {
 		t.Fatalf("expected retry claim, got %+v", retry)
 	}
 }
+
+func TestRetryRequestRejectsAmbiguousSend(t *testing.T) {
+	db := testDB(t)
+	req := NewEmailRequest{ID: "req1", Provider: "gmail", Mailbox: "me@example.com", ProviderMessageID: "m1", FromAddr: "a@example.com", Subject: "[emailgpt] hi", SubjectPrefix: "[emailgpt]", NormalizedBody: "hi", Status: "send_ambiguous"}
+	if err := db.InsertRequestWithOutbox(context.Background(), req, "email.response.ready"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RetryRequest(context.Background(), "req1"); err == nil {
+		t.Fatal("expected ambiguous send retry to be rejected")
+	}
+}

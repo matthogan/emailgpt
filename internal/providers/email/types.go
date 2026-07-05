@@ -29,17 +29,35 @@ type Message struct {
 }
 
 type OutboundMessage struct {
-	ToAddr     string
-	Subject    string
-	BodyText   string
-	ThreadID   string
-	InReplyTo  string
-	References string
-	MessageID  string
-	FromAddr   string
+	ToAddr            string
+	Subject           string
+	BodyText          string
+	ThreadID          string
+	InReplyTo         string
+	References        string
+	MessageID         string
+	FromAddr          string
+	OutboundMessageID string
+	RequestID         string
+	SendID            string
 }
 
 type SendResult struct {
+	ProviderMessageID string
+	ProviderDraftID   string
+	ProviderThreadID  string
+}
+
+type ReconcileQuery struct {
+	Mode                  string
+	OutboundMessageID     string
+	EmailGPTRequestHeader string
+	EmailGPTSendHeader    string
+}
+
+type ReconcileEvidence struct {
+	Found             bool
+	Status            string
 	ProviderMessageID string
 	ProviderDraftID   string
 	ProviderThreadID  string

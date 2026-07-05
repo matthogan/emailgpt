@@ -4,6 +4,9 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+
+	"github.com/matthogan/emailgpt/internal/providers/gmail"
+	"github.com/matthogan/emailgpt/internal/reconcile"
 )
 
 func queueCommand(opts *rootOptions) *cobra.Command {
@@ -54,6 +57,36 @@ func queueCommand(opts *rootOptions) *cobra.Command {
 			return db.RetryRequest(cmd.Context(), args[0])
 		},
 	})
+	cmd.AddCommand(&cobra.Command{
+		Use:   "reconcile-ambiguous",
+		Short: "Reconcile ambiguous Gmail sends and drafts",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadConfig(opts)
+			if err != nil {
+				return err
+			}
+			db, err := openDB(cmd.Context(), cfg)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			if err := db.Migrate(cmd.Context()); err != nil {
+				return err
+			}
+			client, err := gmail.NewClient(cmd.Context(), cfg)
+			if err != nil {
+				return err
+			}
+			results, err := reconcile.New(db, client).ReconcileAmbiguous(cmd.Context(), 50)
+			if err != nil {
+				return err
+			}
+			for _, result := range results {
+				printReconcileResult(cmd, result)
+			}
+			return nil
+		},
+	})
 	dead := &cobra.Command{Use: "dead-letter", Short: "Dead-letter commands"}
 	dead.AddCommand(&cobra.Command{
 		Use:   "list",
@@ -73,7 +106,14 @@ func queueCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			for _, req := range reqs {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", req.ID, req.FromAddr, req.Subject, req.LastError.String)
+				fmt.Fprintf(cmd.OutOrStdout(), "request\t%s\t%s\t%s\t%s\n", req.ID, req.FromAddr, req.Subject, req.LastError.String)
+			}
+			events, err := db.ListOutboxByStatus(cmd.Context(), "dead_letter", 50)
+			if err != nil {
+				return err
+			}
+			for _, ev := range events {
+				fmt.Fprintf(cmd.OutOrStdout(), "outbox_event\t%d\t%s\t%s\t%s\tattempts=%d\t%s\n", ev.ID, ev.EventType, ev.AggregateType, ev.AggregateID, ev.Attempts, ev.LastError.String)
 			}
 			return nil
 		},

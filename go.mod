@@ -1,6 +1,6 @@
 module github.com/matthogan/emailgpt
 
-go 1.25.8
+go 1.26.4
 
 require (
 	github.com/jaytaylor/html2text v0.0.0-20260303211410-1a4bdc82ecec

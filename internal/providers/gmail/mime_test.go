@@ -13,6 +13,7 @@ func TestBuildReplyThreadingHeaders(t *testing.T) {
 	raw, err := BuildReply(email.OutboundMessage{
 		ToAddr: "sender@example.com", Subject: "[emailgpt] hello", BodyText: "answer",
 		InReplyTo: "<orig@example.com>", References: "<older@example.com>", MessageID: "<orig@example.com>",
+		OutboundMessageID: "<emailgpt-send@example.com>", RequestID: "req1", SendID: "send1",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -21,8 +22,11 @@ func TestBuildReplyThreadingHeaders(t *testing.T) {
 	for _, want := range []string{
 		"To: sender@example.com\r\n",
 		"Subject: Re: [emailgpt] hello\r\n",
+		"Message-ID: <emailgpt-send@example.com>\r\n",
 		"Auto-Submitted: auto-replied\r\n",
 		"X-Auto-Response-Suppress: All\r\n",
+		"X-EmailGPT-Request-ID: req1\r\n",
+		"X-EmailGPT-Send-ID: send1\r\n",
 		"X-EmailGPT-Request-Message-ID: <orig@example.com>\r\n",
 		"In-Reply-To: <orig@example.com>\r\n",
 		"References: <older@example.com> <orig@example.com>\r\n",

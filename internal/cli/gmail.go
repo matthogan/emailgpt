@@ -44,7 +44,7 @@ func authCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return gmail.RunInstalledAppAuth(cmd.Context(), cfg.Gmail.CredentialsFile, cfg.Gmail.TokenFile, cfg.Gmail.Scopes)
+			return gmail.RunInstalledAppAuth(cmd.Context(), cfg.Gmail.CredentialsFile, cfg.Gmail.TokenFile, cfg.EffectiveGmailScopes())
 		},
 	}
 }

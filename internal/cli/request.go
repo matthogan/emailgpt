@@ -4,6 +4,9 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+
+	"github.com/matthogan/emailgpt/internal/providers/gmail"
+	"github.com/matthogan/emailgpt/internal/reconcile"
 )
 
 func requestCommand(opts *rootOptions) *cobra.Command {
@@ -47,7 +50,41 @@ func requestCommand(opts *rootOptions) *cobra.Command {
 			return retryRequest(opts, cmd, args[0])
 		},
 	})
+	cmd.AddCommand(&cobra.Command{
+		Use:   "reconcile <request-id>",
+		Short: "Reconcile an ambiguous Gmail send or draft",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadConfig(opts)
+			if err != nil {
+				return err
+			}
+			db, err := openDB(cmd.Context(), cfg)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			client, err := gmail.NewClient(cmd.Context(), cfg)
+			if err != nil {
+				return err
+			}
+			result, err := reconcile.New(db, client).ReconcileRequest(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			printReconcileResult(cmd, result)
+			return nil
+		},
+	})
 	return cmd
+}
+
+func printReconcileResult(cmd *cobra.Command, result reconcile.Result) {
+	if result.Found {
+		fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\tfound\n", result.RequestID, result.SendID, result.Status)
+		return
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", result.RequestID, result.SendID, result.Status, result.Reason)
 }
 
 func retryRequest(opts *rootOptions, cmd *cobra.Command, id string) error {

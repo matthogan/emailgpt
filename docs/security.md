@@ -64,10 +64,14 @@ A later implementation can add A/B prompt testing by selecting `prompt_version` 
 - Reject empty responses.
 - Reject responses that look like email headers if only body text was requested.
 - Reject or flag responses that instruct the mailer to send to third parties.
+- Reject prompt-control text such as requests to ignore previous instructions.
+- Reject generated output containing the configured subject match token by default.
+- Enforce `safety.max_response_chars` before queueing mailer work.
 - Remove the configured subject match token, such as `[emailgpt]`, from outbound subjects and bodies to reduce reply-loop risk.
 - Optionally prepend a greeting if the model did not include one.
 - Append configured footer unless disabled.
 - Enforce max outbound body length.
+- Reject inbound bodies larger than `safety.max_email_size_bytes` and truncate LLM prompt input to `llm.max_input_chars`.
 
 ---
 
@@ -119,6 +123,7 @@ Initial policy:
 - Always append a footer by default.
 - Reject empty or suspicious responses.
 - Do not let model output alter envelope recipients.
+- Do not send model output that looks like email headers, third-party routing instructions, prompt-control text, or subject-token leakage.
 - Support `draft` review mode for testing.
 - Optionally add a subject marker such as `[emailgpt reply]` for easy filtering, but avoid breaking Gmail threading.
 
@@ -179,9 +184,9 @@ Required handling:
 1. Create `email_sends` row before the send attempt with a local `idempotency_key`.
 2. Set status to `sending` before calling Gmail.
 3. If Gmail returns success, store provider message ID immediately.
-4. If the process dies before step 3, mark the request `send_ambiguous` on restart if it was left in `sending` beyond the lease.
+4. If the process dies before step 3, mark the request and send row ambiguous on restart if they were left in `sending` beyond the lease.
 5. Do not automatically retry ambiguous sends.
-6. Provide `emailgpt request reconcile <request-id>` later, or document manual Gmail sent-folder inspection for MVP.
+6. Run `emailgpt request reconcile <request-id>` or `emailgpt queue reconcile-ambiguous` to search Gmail for persisted outbound identifiers before any manual retry.
 
 ### 22.4 Dead-letter strategy
 
@@ -198,6 +203,7 @@ After `workers.max_attempts`, set request state to `dead_letter`, retain error, 
 5. **Prompt injection is a real risk.** Email content must not control recipients, config, secrets, local files, or tools.
 6. **Auto-reply loops can happen.** Ignore auto-submitted, bulk, list, junk, and self-sent messages by default.
 7. **Gmail OAuth can be awkward for personal tooling.** Gmail scopes may trigger consent/testing/verification constraints depending on app type and distribution.
+   Prefer `gmail.scope_profile: draft_only` during setup. Use `auto_send` only when `safety.review_mode: send` is intentional and tested.
 8. **Gmail search is not strict prefix matching.** Always verify the subject prefix after fetching the message.
 9. **MIME parsing is messy.** Multipart alternatives, encoded headers, charsets, HTML-only messages, signatures, and quoted replies require careful handling.
 10. **Threading requires correct headers.** Gmail threading requires matching subject plus proper `References` and `In-Reply-To` headers when adding to a thread.

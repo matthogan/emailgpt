@@ -44,9 +44,8 @@ scanner:
 gmail:
   credentials_file: "~/.config/emailgpt/google_oauth_client.json"
   token_file: "~/.config/emailgpt/google_token.json"
-  scopes:
-    - "https://www.googleapis.com/auth/gmail.modify"
-    - "https://www.googleapis.com/auth/gmail.send"
+  scope_profile: "draft_only" # draft_only | auto_send
+  scopes: [] # optional explicit override for advanced users
 
 llm:
   provider: "openai"
@@ -86,6 +85,7 @@ safety:
   allowed_senders: [] # empty means any sender with matching subject prefix; allowlist is recommended for real use
   blocked_senders: []
   max_email_size_bytes: 1048576
+  max_response_chars: 8000
   strip_quoted_replies: true
   ignore_auto_submitted: true
   ignore_bulk_precedence: true
@@ -96,6 +96,10 @@ safety:
   require_prefix_exact_case: false
   review_mode: "draft" # draft | send
   append_footer: true
+  reject_header_like_output: true
+  reject_routing_instructions: true
+  reject_prompt_control_text: true
+  reject_subject_token_in_output: true
 
 rate_limits:
   total_requests_per_hour: 60
@@ -130,6 +134,29 @@ On startup, validate:
 - Retention values are non-negative.
 - LLM model and API surface are compatible with selected provider.
 - `review_mode` is either `send` or `draft`.
+- `gmail.scope_profile` is either `draft_only` or `auto_send` unless explicit `gmail.scopes` are configured.
+- `safety.review_mode: send` requires `gmail.scope_profile: auto_send` or explicit scopes that include `https://www.googleapis.com/auth/gmail.send`.
+- `max_response_chars` is positive.
+
+Input size is limited in two places:
+
+- `safety.max_email_size_bytes` rejects oversized normalized inbound email bodies before LLM work is queued. The default is `1048576` bytes.
+- `llm.max_input_chars` caps the email body text rendered into the LLM prompt. The default is `12000` characters.
+
+### 10.2 Gmail OAuth scope profiles
+
+`gmail.scope_profile` selects the Gmail OAuth scopes that `emailgpt auth` requests when `gmail.scopes` is empty.
+
+| Profile | Effective scopes | Use case |
+|---|---|---|
+| `draft_only` | `gmail.modify`, `gmail.compose` | Read matching mail, apply labels, and create drafts for review. |
+| `auto_send` | `gmail.modify`, `gmail.send` | Read matching mail, apply labels, and send replies automatically. |
+
+Gmail's scope model is broad: Google describes `gmail.modify` as allowing read, compose, and send behavior. Treat `draft_only` as an `emailgpt` configuration boundary: config validation prevents `safety.review_mode: send` unless `auto_send` or an explicit send-capable override is configured.
+
+Explicit `gmail.scopes` override the profile. That escape hatch is for advanced users who understand the Gmail API permission trade-offs.
+
+Changing profiles or explicit scopes does not update an existing token file. Delete or replace `gmail.token_file`, then rerun `emailgpt auth` so Google grants the new scopes.
 
 ---
 
@@ -143,8 +170,14 @@ Recommended commands:
 emailgpt run
 emailgpt scan --once
 emailgpt auth
+emailgpt config init
+emailgpt config print
+emailgpt config validate
+emailgpt gmail auth
 emailgpt gmail labels ensure
 emailgpt sender register <email>
+emailgpt sender unregister <email>
+emailgpt sender list
 emailgpt rate
 emailgpt db migrate
 emailgpt db status
@@ -152,12 +185,12 @@ emailgpt db cleanup
 emailgpt db backup <path>
 emailgpt queue list
 emailgpt queue retry <request-id>
+emailgpt queue reconcile-ambiguous
 emailgpt queue dead-letter list
 emailgpt request show <request-id>
+emailgpt request reconcile <request-id>
 emailgpt request replay-llm <request-id>
 emailgpt request resend <request-id>
-emailgpt config print
-emailgpt config validate
 emailgpt doctor
 emailgpt version
 ```
@@ -191,12 +224,20 @@ Runs diagnostics:
 - Gmail profile lookup.
 - Label existence check.
 - LLM API key presence.
-- LLM API key presence. `--llm` currently does not make a live LLM request.
+- `--llm` currently checks API key presence and does not make a live LLM request.
 - Metrics endpoint bind test if enabled.
 
 #### `emailgpt queue list`
 
-Shows pending, leased/running, failed, and dead-letter jobs.
+Shows recent outbox events, including pending, leased/running, done, failed, and dead-letter jobs.
+
+#### `emailgpt queue reconcile-ambiguous`
+
+Searches Gmail for stable outbound identifiers from sends or drafts left in `sending` or `ambiguous`. If Gmail evidence is found, local state is updated to `sent` or `drafted` without sending again. If no evidence is found, the request remains `send_ambiguous` for manual review. Normal retry commands reject `send_ambiguous` requests until reconciliation or manual operator review resolves the ambiguity.
+
+#### `emailgpt request reconcile <request-id>`
+
+Runs the same reconciliation for one request.
 
 #### `emailgpt sender register <email>`
 
@@ -220,7 +261,11 @@ emailgpt rate --sender person@example.com
 
 #### `emailgpt request show <request-id>`
 
-Shows request metadata, normalized inbound text, LLM response, send state, and errors. It should redact raw provider payloads unless `--raw` is passed.
+Shows request metadata, normalized inbound text, and the request's last error. It does not print raw Gmail payloads.
+
+#### `emailgpt queue dead-letter list`
+
+Shows dead-lettered requests and dead-lettered outbox events. Request rows are printed with the `request` prefix; outbox rows are printed with the `outbox_event` prefix.
 
 ---
 
@@ -228,20 +273,24 @@ Shows request metadata, normalized inbound text, LLM response, send state, and e
 
 ### 18.1 Makefile
 
-Initial `Makefile`:
+Current `Makefile`:
 
 ```makefile
 APP := emailgpt
 PKG := ./...
+GO_VERSION ?= 1.26.4
+GOTOOLCHAIN ?= go$(GO_VERSION)
 TEST_FLAGS ?= -race -cover
 GOSEC ?= gosec
 GOVULNCHECK ?= govulncheck
 GOLANGCI_LINT ?= golangci-lint
 
-.PHONY: all build build-all test test-fast lint fmt fmt-check vet gosec vulncheck security security-report install-tools ci clean run snapshot release doctor
+export GOTOOLCHAIN
+
+.PHONY: all build build-all test test-fast lint fmt fmt-check vet gosec vulncheck security security-check security-report install-tools ci clean run snapshot release doctor
 
 all: fmt vet test build
-ci: fmt-check vet test lint security-report build-all
+ci: fmt-check vet test lint security-check build-all
 
 build:
 	go build -o bin/$(APP) ./cmd/emailgpt
@@ -273,7 +322,7 @@ gosec:
 vulncheck:
 	$(GOVULNCHECK) ./...
 
-security: gosec vulncheck
+security security-check: gosec vulncheck
 
 security-report:
 	-$(GOSEC) ./...

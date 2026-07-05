@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -68,6 +69,12 @@ func (db *DB) CompleteOutbox(ctx context.Context, id int64) error {
 	return err
 }
 
+func (db *DB) DeadLetterOutbox(ctx context.Context, id int64, errText string) error {
+	_, err := db.sql.ExecContext(ctx, `UPDATE outbox_events SET status = 'dead_letter', locked_until = NULL, lease_owner = NULL, last_error = ?, updated_at = ? WHERE id = ?`,
+		errText, nowString(), id)
+	return err
+}
+
 func (db *DB) FailOutbox(ctx context.Context, id int64, errText string, maxAttempts int, delay time.Duration) error {
 	var attempts int
 	if err := db.sql.QueryRowContext(ctx, `SELECT attempts FROM outbox_events WHERE id = ?`, id).Scan(&attempts); err != nil {
@@ -98,6 +105,27 @@ func (db *DB) ListOutbox(ctx context.Context, limit int) ([]OutboxEvent, error) 
 	}
 	rows, err := db.sql.QueryContext(ctx, `SELECT id, event_type, aggregate_type, aggregate_id, payload_json, status, attempts, available_at, locked_until, lease_owner, last_error, created_at, updated_at
 FROM outbox_events ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OutboxEvent
+	for rows.Next() {
+		ev, err := scanOutbox(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+func (db *DB) ListOutboxByStatus(ctx context.Context, status string, limit int) ([]OutboxEvent, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := db.sql.QueryContext(ctx, `SELECT id, event_type, aggregate_type, aggregate_id, payload_json, status, attempts, available_at, locked_until, lease_owner, last_error, created_at, updated_at
+FROM outbox_events WHERE status = ? ORDER BY id DESC LIMIT ?`, status, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -150,9 +178,12 @@ func (db *DB) RetryRequest(ctx context.Context, requestID string) error {
 		if err := tx.tx.QueryRowContext(ctx, `SELECT status FROM email_requests WHERE id = ?`, requestID).Scan(&status); err != nil {
 			return err
 		}
+		if status == "send_ambiguous" {
+			return errors.New("send is ambiguous; run request reconcile before retrying")
+		}
 		eventType := "email.request.ingested"
 		nextStatus := "llm_pending"
-		if status == "send_failed" || status == "send_pending" || status == "send_ambiguous" {
+		if status == "send_failed" || status == "send_pending" {
 			eventType = "email.response.ready"
 			nextStatus = "send_pending"
 		}

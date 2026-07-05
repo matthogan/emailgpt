@@ -89,39 +89,47 @@ type NewLLMResponse struct {
 }
 
 type EmailSend struct {
-	ID                string
-	RequestID         string
-	ResponseID        string
-	Provider          string
-	Mode              string
-	ProviderMessageID sql.NullString
-	ProviderDraftID   sql.NullString
-	ProviderThreadID  sql.NullString
-	ToAddr            string
-	Subject           string
-	BodyText          string
-	RawMessage        sql.NullString
-	IdempotencyKey    string
-	SentAt            sql.NullString
-	DraftedAt         sql.NullString
-	Status            string
-	Error             sql.NullString
-	CreatedAt         string
-	UpdatedAt         string
+	ID                    string
+	RequestID             string
+	ResponseID            string
+	Provider              string
+	Mode                  string
+	ProviderMessageID     sql.NullString
+	ProviderDraftID       sql.NullString
+	ProviderThreadID      sql.NullString
+	ToAddr                string
+	Subject               string
+	BodyText              string
+	RawMessage            sql.NullString
+	IdempotencyKey        string
+	OutboundMessageID     sql.NullString
+	EmailGPTRequestHeader sql.NullString
+	EmailGPTSendHeader    sql.NullString
+	SentAt                sql.NullString
+	DraftedAt             sql.NullString
+	Status                string
+	Error                 sql.NullString
+	ReconciledAt          sql.NullString
+	ReconciliationStatus  sql.NullString
+	CreatedAt             string
+	UpdatedAt             string
 }
 
 type NewEmailSend struct {
-	ID               string
-	RequestID        string
-	ResponseID       string
-	Provider         string
-	Mode             string
-	ProviderThreadID string
-	ToAddr           string
-	Subject          string
-	BodyText         string
-	RawMessage       string
-	IdempotencyKey   string
+	ID                    string
+	RequestID             string
+	ResponseID            string
+	Provider              string
+	Mode                  string
+	ProviderThreadID      string
+	ToAddr                string
+	Subject               string
+	BodyText              string
+	RawMessage            string
+	IdempotencyKey        string
+	OutboundMessageID     string
+	EmailGPTRequestHeader string
+	EmailGPTSendHeader    string
 }
 
 type OutboxEvent struct {

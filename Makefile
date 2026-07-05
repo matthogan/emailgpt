@@ -1,14 +1,18 @@
 APP := emailgpt
 PKG := ./...
+GO_VERSION ?= 1.26.4
+GOTOOLCHAIN ?= go$(GO_VERSION)
 TEST_FLAGS ?= -race -cover
 GOSEC ?= gosec
 GOVULNCHECK ?= govulncheck
 GOLANGCI_LINT ?= golangci-lint
 
-.PHONY: all build build-all test test-fast lint fmt fmt-check vet gosec vulncheck security security-report install-tools ci clean run snapshot release doctor
+export GOTOOLCHAIN
+
+.PHONY: all build build-all test test-fast lint fmt fmt-check vet gosec vulncheck security security-check security-report install-tools ci clean run snapshot release doctor
 
 all: fmt vet test build
-ci: fmt-check vet test lint security-report build-all
+ci: fmt-check vet test lint security-check build-all
 
 build:
 	go build -o bin/$(APP) ./cmd/emailgpt
@@ -40,7 +44,7 @@ gosec:
 vulncheck:
 	$(GOVULNCHECK) ./...
 
-security: gosec vulncheck
+security security-check: gosec vulncheck
 
 security-report:
 	-$(GOSEC) ./...

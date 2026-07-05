@@ -8,7 +8,8 @@
 make test
 make vet
 make lint
-make security
+make security-check
+make security-report
 ```
 
 Install the optional local tools with:
@@ -30,11 +31,15 @@ The local stack is:
 
 ## CI Policy
 
-The GitHub CI workflow fails on formatting, tests, vet, lint, and build failures.
+The GitHub CI workflow fails on formatting, tests, vet, lint, security checks, vulnerability checks, and build failures.
+
+CI and release workflows pin Go `1.26.4` so blocking `govulncheck` does not fail on known standard-library vulnerabilities fixed in later Go patch releases.
 
 `golangci-lint` starts with high-signal checks: `govet`, `ineffassign`, `staticcheck`, and `unused`. Add noisier linters such as `errcheck` after the existing CLI output and close-path conventions are made explicit.
 
-`gosec` and `govulncheck` currently run in report-only mode in CI. After the first baseline is reviewed, tighten the workflow by removing `continue-on-error` from those steps or by filtering on agreed severity/confidence thresholds.
+`make security-check` is the blocking security target. It runs `gosec ./...` and `govulncheck ./...`; a non-zero result fails CI and release workflows.
+
+`make security-report` remains available as a local diagnostic target. It runs the same scanners in a non-blocking mode so findings can be explored without interrupting a shell workflow.
 
 CodeQL runs as a separate workflow and reports findings through GitHub code scanning alerts.
 
